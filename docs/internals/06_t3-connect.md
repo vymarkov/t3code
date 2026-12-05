@@ -40,6 +40,12 @@ Deployment and Clerk configuration live in the [Connect setup runbook](../operat
   follow. Relay and environment JWTs are Ed25519 between the relay and the server
   ([`relayJwt.ts`](../../packages/shared/src/relayJwt.ts)), so replacing it moves those two
   together.
+- **Connect API keys only link.** A `t3ck_` key stands in for the owner's Clerk token so an
+  unattended machine can link itself (`T3CODE_CONNECT_API_KEY`). The client auth middleware
+  accepts a key only on the routes listed in `CONNECT_API_KEY_ROUTES`
+  ([`Api.ts`](../../infra/relay/src/http/Api.ts)), so a new client route is closed to keys by
+  default. Keys skip Clerk, so the relay itself refuses them once the account's deletion is
+  requested.
 - **Anti-hijack and anti-SSRF rules.** Managed tunnels expose only the server's own loopback HTTP
   origin (ignoring caller-supplied origins). The relay refuses to relink an active environment ID
   under a different key until unlinked, resolves endpoints only from its own managed allocations,

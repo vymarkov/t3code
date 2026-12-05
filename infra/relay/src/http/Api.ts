@@ -52,6 +52,8 @@ import {
   RelayManagedEndpointRecoveryProofPayload,
   type RelayDpopAccessTokenScope,
   RelayInternalError,
+  RelayConnectApiKeyLimitExceededError,
+  isRelayConnectApiKey,
 } from "@t3tools/contracts/relay";
 import {
   normalizeRelayIssuer,
@@ -62,6 +64,7 @@ import {
 import * as DeliveryAttempts from "../agentActivity/DeliveryAttempts.ts";
 import * as AgentActivityRows from "../agentActivity/AgentActivityRows.ts";
 import * as Devices from "../agentActivity/Devices.ts";
+import * as ConnectApiKeys from "../auth/ConnectApiKeys.ts";
 import * as DpopProofs from "../auth/DpopProofs.ts";
 import * as RelayTokens from "../auth/RelayTokens.ts";
 import * as EnvironmentCredentials from "../environments/EnvironmentCredentials.ts";
@@ -303,13 +306,53 @@ export const withoutCapturedParentSpan = <A, E, R>(
     return effect.pipe(Effect.ensuring(Effect.sync(() => fiber.setContext(context))));
   });
 
+// A Connect API key may only link this machine; every other client route stays closed to it.
+const CONNECT_API_KEY_ROUTES: ReadonlyArray<{ readonly method: string; readonly path: RegExp }> = [
+  { method: "POST", path: /^\/v1\/client\/environment-link-challenges$/u },
+  { method: "POST", path: /^\/v1\/client\/environment-links$/u },
+  { method: "DELETE", path: /^\/v1\/client\/environment-links\/[^/]+\/tunnel$/u },
+];
+
+export const acceptsConnectApiKey = (method: string, url: string): boolean => {
+  const path = url.split("?", 1)[0] ?? "";
+  return CONNECT_API_KEY_ROUTES.some(
+    (route) => route.method === method.toUpperCase() && route.path.test(path),
+  );
+};
+
 export const layerClientAuth = Layer.effect(
   RelayClientAuth,
   Effect.gen(function* () {
     const config = yield* RelayConfiguration.RelayConfiguration;
+    const connectApiKeys = yield* ConnectApiKeys.ConnectApiKeys;
     return {
       clientBearer: Effect.fn("relay.auth.client.bearer")(function* (httpEffect, { credential }) {
         const token = readHttpAuthorizationCredential(credential);
+        if (isRelayConnectApiKey(token)) {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          yield* Effect.annotateCurrentSpan({ "relay.auth.mode": "connect_api_key" });
+          if (!acceptsConnectApiKey(request.method, request.url)) {
+            return yield* relayAuthInvalidError("not_authorized");
+          }
+          const key = yield* connectApiKeys
+            .authenticate(token)
+            .pipe(Effect.catch(() => relayInternalErrorResponse("persistence_failed")));
+          if (Option.isNone(key)) {
+            return yield* relayAuthInvalidError("invalid_bearer");
+          }
+          yield* Effect.annotateCurrentSpan({
+            "relay.auth.subject": key.value.userId,
+            "relay.auth.connect_api_key_id": key.value.keyId,
+          });
+          return yield* httpEffect.pipe(
+            withSpanAttributes({ "user.id": key.value.userId }),
+            Effect.provideService(RelayClientPrincipal, {
+              userId: key.value.userId,
+              token,
+              connectApiKeyId: key.value.keyId,
+            }),
+          );
+        }
         const verified = yield* verifyRelayClientBearerToken(config, token).pipe(
           Effect.tapError((error) =>
             Effect.annotateCurrentSpan(
@@ -1028,6 +1071,59 @@ export const layerClientApi = HttpApiBuilder.group(
             .unlink({ userId })
             .pipe(Effect.catch(() => relayInternalErrorResponse("upstream_unavailable")));
           return { ok: true };
+        }, mapRelayCommonApiErrors("not_authorized")),
+      );
+  }),
+);
+
+export const layerConnectApiKeysApi = HttpApiBuilder.group(
+  RelayApi,
+  "connectApiKeys",
+  Effect.fnUntraced(function* (handlers) {
+    const keys = yield* ConnectApiKeys.ConnectApiKeys;
+    const persistenceFailed = () => relayInternalErrorResponse("persistence_failed");
+    return handlers
+      .handle(
+        "createConnectApiKey",
+        Effect.fn("relay.api.connect_api_keys.create")(function* ({ payload }) {
+          const { userId } = yield* RelayClientPrincipal;
+          return yield* keys.create({ userId, label: payload.label }).pipe(
+            Effect.catchTags({
+              ConnectApiKeyLimitExceeded: (error) =>
+                currentTraceId.pipe(
+                  Effect.flatMap((traceId) =>
+                    Effect.fail(
+                      new RelayConnectApiKeyLimitExceededError({
+                        code: "connect_api_key_limit_exceeded",
+                        maxKeys: error.maxKeys,
+                        traceId,
+                      }),
+                    ),
+                  ),
+                ),
+              ConnectApiKeyPersistenceError: persistenceFailed,
+            }),
+          );
+        }, mapRelayCommonApiErrors("not_authorized")),
+      )
+      .handle(
+        "listConnectApiKeys",
+        Effect.fn("relay.api.connect_api_keys.list")(function* () {
+          const { userId } = yield* RelayClientPrincipal;
+          const listed = yield* keys
+            .list({ userId })
+            .pipe(Effect.catchTags({ ConnectApiKeyPersistenceError: persistenceFailed }));
+          return { keys: listed };
+        }, mapRelayCommonApiErrors("not_authorized")),
+      )
+      .handle(
+        "revokeConnectApiKey",
+        Effect.fn("relay.api.connect_api_keys.revoke")(function* ({ params }) {
+          const { userId } = yield* RelayClientPrincipal;
+          const revoked = yield* keys
+            .revoke({ userId, keyId: params.keyId })
+            .pipe(Effect.catchTags({ ConnectApiKeyPersistenceError: persistenceFailed }));
+          return { ok: revoked };
         }, mapRelayCommonApiErrors("not_authorized")),
       );
   }),

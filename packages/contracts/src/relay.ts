@@ -566,6 +566,20 @@ export class RelayEnvironmentLinkLimitExceededError extends Schema.TaggedError<R
   }
 }
 
+export class RelayConnectApiKeyLimitExceededError extends Schema.TaggedError<RelayConnectApiKeyLimitExceededError>()(
+  "RelayConnectApiKeyLimitExceededError",
+  {
+    code: Schema.Literal("connect_api_key_limit_exceeded"),
+    maxKeys: Schema.Number,
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 403 },
+) {
+  override get message(): string {
+    return `T3 Connect API key limit reached: this account allows at most ${this.maxKeys} active keys`;
+  }
+}
+
 export class RelayAgentActivityPublishProofExpiredError extends Schema.TaggedError<RelayAgentActivityPublishProofExpiredError>()(
   "RelayAgentActivityPublishProofExpiredError",
   {
@@ -657,6 +671,8 @@ export class RelayClientPrincipal extends Context.Service<
     readonly token: string;
     readonly proofKeyThumbprint?: string;
     readonly dpopScopes?: ReadonlyArray<RelayDpopAccessTokenScope>;
+    /** Set when a T3 Connect API key authenticated the request instead of a signed-in user. */
+    readonly connectApiKeyId?: string;
   }
 >()("@t3tools/contracts/relay/RelayClientPrincipal") {}
 
@@ -679,7 +695,7 @@ export class RelayClientAuth extends HttpApiMiddleware.Service<
   RelayClientAuth,
   { provides: RelayClientPrincipal }
 >()("RelayClientAuth", {
-  error: RelayAuthInvalidError,
+  error: [RelayAuthInvalidError, RelayInternalError],
   security: { clientBearer: RelayClientBearerAuthorization },
 }) {}
 
@@ -964,6 +980,41 @@ export const RelayOkResponse = Schema.Struct({
 });
 export type RelayOkResponse = typeof RelayOkResponse.Type;
 
+export const RELAY_CONNECT_API_KEY_PREFIX = "t3ck_";
+
+export const isRelayConnectApiKey = (token: string): boolean =>
+  token.startsWith(RELAY_CONNECT_API_KEY_PREFIX);
+
+export const RelayConnectApiKeyRecord = Schema.Struct({
+  keyId: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  createdAt: TrimmedNonEmptyString,
+  lastUsedAt: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type RelayConnectApiKeyRecord = typeof RelayConnectApiKeyRecord.Type;
+
+export const RelayCreateConnectApiKeyRequest = Schema.Struct({
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(191)),
+});
+export type RelayCreateConnectApiKeyRequest = typeof RelayCreateConnectApiKeyRequest.Type;
+
+export const RelayCreateConnectApiKeyResponse = Schema.Struct({
+  key: RelayConnectApiKeyRecord,
+  apiKey: TrimmedNonEmptyString.annotate({
+    description: "The secret key. The relay keeps only its hash, so it is shown this once.",
+  }),
+});
+export type RelayCreateConnectApiKeyResponse = typeof RelayCreateConnectApiKeyResponse.Type;
+
+export const RelayListConnectApiKeysResponse = Schema.Struct({
+  keys: Schema.Array(RelayConnectApiKeyRecord),
+});
+export type RelayListConnectApiKeysResponse = typeof RelayListConnectApiKeysResponse.Type;
+
+export const RelayConnectApiKeyParams = Schema.Struct({
+  keyId: TrimmedNonEmptyString,
+});
+
 export const RelayT3ChatPlan = Schema.Literals(["free", "pro", "premier"]);
 export type RelayT3ChatPlan = typeof RelayT3ChatPlan.Type;
 
@@ -1155,6 +1206,32 @@ const RelayClientGroup = HttpApiGroup.make("client")
   .annotate(OpenApi.Description, "Cloud-user environment links and registered devices.")
   .middleware(RelayClientAuth);
 
+const RelayConnectApiKeysGroup = HttpApiGroup.make("connectApiKeys")
+  .add(
+    HttpApiEndpoint.post("createConnectApiKey", "/v1/client/connect-api-keys", {
+      headers: RelayBearerRequestHeaders,
+      payload: RelayCreateConnectApiKeyRequest,
+      success: RelayCreateConnectApiKeyResponse,
+      error: [RelayAuthInvalidError, RelayConnectApiKeyLimitExceededError, RelayInternalError],
+    }).annotate(OpenApi.Summary, "Create a T3 Connect API key"),
+    HttpApiEndpoint.get("listConnectApiKeys", "/v1/client/connect-api-keys", {
+      headers: RelayBearerRequestHeaders,
+      success: RelayListConnectApiKeysResponse,
+      error: RelayAuthAndInternalErrors,
+    }).annotate(OpenApi.Summary, "List active T3 Connect API keys"),
+    HttpApiEndpoint.delete("revokeConnectApiKey", "/v1/client/connect-api-keys/:keyId", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayConnectApiKeyParams,
+      success: RelayOkResponse,
+      error: RelayAuthAndInternalErrors,
+    }).annotate(OpenApi.Summary, "Revoke a T3 Connect API key"),
+  )
+  .annotate(
+    OpenApi.Description,
+    "Keys that let a machine link itself to the owner's account without an interactive sign-in. A key can only link environments; it cannot list, manage, or connect to them.",
+  )
+  .middleware(RelayClientAuth);
+
 export const RelayExchangeDpopAccessTokenEndpoint = HttpApiEndpoint.post(
   "exchangeDpopAccessToken",
   "/v1/client/dpop-token",
@@ -1333,6 +1410,7 @@ export const RelayApi = HttpApi.make("RelayApi")
     RelayMetadataGroup,
     RelayMobileGroup,
     RelayClientGroup,
+    RelayConnectApiKeysGroup,
     RelayTokenGroup,
     RelayDpopClientGroup,
     RelayServerGroup,

@@ -6,9 +6,12 @@ import {
 import { clerkFrontendApiUrlFromPublishableKey } from "@t3tools/shared/relayAuth";
 import { isRelayTracingEnabled } from "@t3tools/shared/otelEnvironment";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+import { isRelayConnectApiKey, RELAY_CONNECT_API_KEY_PREFIX } from "@t3tools/contracts/relay";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 
@@ -217,6 +220,26 @@ export function makeCloudCliOAuthConfig({
 }
 
 export const cloudCliOAuthConfig = makeCloudCliOAuthConfig();
+
+/** A T3 Connect API key lets a machine link itself to its owner's account without signing in. */
+export const connectApiKeyConfig = Config.Redacted("T3CODE_CONNECT_API_KEY").pipe(
+  Config.map((key) => Redacted.make(Redacted.value(key).trim())),
+  Config.mapEffect((key) =>
+    Redacted.value(key).length === 0 || isRelayConnectApiKey(Redacted.value(key))
+      ? Effect.succeed(key)
+      : Effect.fail(
+          new Config.ConfigError(
+            new Schema.SchemaError(
+              new SchemaIssue.InvalidValue({
+                message: `T3CODE_CONNECT_API_KEY must be a T3 Connect API key (${RELAY_CONNECT_API_KEY_PREFIX}…).`,
+              }),
+            ),
+          ),
+        ),
+  ),
+  Config.option,
+  Config.map(Option.filter((key) => Redacted.value(key).length > 0)),
+);
 
 export const hasCloudPublicConfig = Boolean(
   (normalizeSecureRelayUrl(process.env.T3CODE_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&

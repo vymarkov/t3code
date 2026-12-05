@@ -10,6 +10,15 @@ T3 Connect links your host to your other devices without router port-forwarding.
 - **CLI / headless host**: Run `t3 up` (or `t3 connect` / `t3 up --connect --lan --yes` for non-interactive scripts) and complete the printed sign-in link on any device. Check status with `t3 status [--json]`.
 - **Other devices**: Sign in to the same T3 Connect account and pick the environment.
 
+### Containers and CI workers
+
+A machine that starts often and unattended, such as a dev container or a CI runner, can link itself with an API key instead of a sign-in.
+
+1. On a machine signed in to T3 Connect, run `t3 connect key create --label devcontainer`. The key is shown once.
+2. Set it as `T3CODE_CONNECT_API_KEY` where the other machine starts T3 (`t3 serve` or the background service). On start, T3 links that machine to your account and it appears on your other devices.
+
+A key can only link machines to your account. It cannot list, open, or change them. Keep `~/.t3` on a volume that outlives the container: without it, every start links a new machine and takes another slot of your [host limit](#more-machines-with-t3-chat). List keys with `t3 connect key list` and revoke one with `t3 connect key revoke <key-id>`. Machines a key already linked stay linked until you unlink them in **Settings → Sharing & access**.
+
 ### Approve new devices
 
 By default, any device signed into your T3 Connect account can connect. Turn on **Require approval for new devices** in **Settings → Sharing & access** on the host so new devices must present a short code (valid 10 minutes) that you approve from an existing device or via `t3 auth connect-device approve <code>`. Revoke devices anytime in **Settings → Sharing & access** or `t3 auth connect-device revoke <code>`.

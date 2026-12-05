@@ -25,6 +25,7 @@ import { unlinkEnvironmentRecord } from "../http/Api.ts";
 import {
   relayAccountDeletions,
   relayAgentActivityRows,
+  relayConnectApiKeys,
   relayDeliveryAttempts,
   relayEnvironmentCredentials,
   relayEnvironmentLinks,
@@ -237,6 +238,7 @@ const make = Effect.gen(function* () {
           yield* db
             .delete(relayManagedTunnelLimits)
             .where(eq(relayManagedTunnelLimits.userId, userId));
+          yield* db.delete(relayConnectApiKeys).where(eq(relayConnectApiKeys.userId, userId));
         }),
       )
       .pipe(

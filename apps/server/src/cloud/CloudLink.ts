@@ -53,6 +53,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
+import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -98,7 +99,7 @@ import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { relayUrlConfig } from "./publicConfig.ts";
+import { connectApiKeyConfig, relayUrlConfig } from "./publicConfig.ts";
 import {
   filterRelayResponse,
   relayRequestError,
@@ -301,6 +302,14 @@ const rollbackFailed = (cause: unknown) =>
 const requireRelayUrl = relayUrlConfig.pipe(
   Effect.mapError(
     (cause) => new CloudLinkInternalError({ operation: "relay-url-unconfigured", cause }),
+  ),
+);
+
+const readConnectApiKey = connectApiKeyConfig.pipe(
+  Effect.catch((cause) =>
+    Effect.logWarning("Ignoring T3CODE_CONNECT_API_KEY", { cause }).pipe(
+      Effect.as(Option.none<Redacted.Redacted<string>>()),
+    ),
   ),
 );
 
@@ -507,6 +516,8 @@ export class CloudLink extends Context.Service<
       | CliTokenManager.CloudCliTokenManagerError
       | HttpClientError.HttpClientError
     >;
+    /** With `T3CODE_CONNECT_API_KEY` set, records the desired link so startup links this machine. */
+    readonly adoptConnectApiKey: () => Effect.Effect<boolean, ServerSecretStore.SecretStoreError>;
   }
 >()("t3/cloud/CloudLink") {}
 
@@ -864,13 +875,37 @@ const make = Effect.gen(function* () {
       withRelayClientTracing,
     );
 
+  // A configured API key wins over the CLI sign-in, so a worker never needs one.
+  const relayLinkBearer = Effect.gen(function* () {
+    const apiKey = yield* readConnectApiKey;
+    if (Option.isSome(apiKey)) {
+      return Option.some(Redacted.value(apiKey.value));
+    }
+    return Option.map(yield* cliTokenManager.getExisting, (token) => token.accessToken);
+  });
+
+  const adoptConnectApiKey = Effect.fn("environment.cloud.adoptConnectApiKey")(function* () {
+    if (Option.isNone(yield* readConnectApiKey)) {
+      return false;
+    }
+    return yield* endpointRuntime.withLinkStateLock(
+      Effect.gen(function* () {
+        if (!(yield* readCliDesiredCloudLink.pipe(withSecrets))) {
+          yield* setCliDesiredCloudLink(true, "managed").pipe(withSecrets);
+          yield* Effect.logInfo("T3CODE_CONNECT_API_KEY is set; linking this environment");
+        }
+        return true;
+      }),
+    );
+  });
+
   const reconcileDesiredCloudLinkWith = Effect.fn("environment.cloud.reconcileDesiredLinkWith")(
     function* (localOrigin: string) {
       const parsedOrigin = yield* Effect.try({
         try: () => parseManagedEndpointLocalOrigin(localOrigin),
         catch: () => new CloudLinkOriginInvalidError({ origin: "local" }),
       });
-      const token = yield* cliTokenManager.getExisting.pipe(
+      const bearer = yield* relayLinkBearer.pipe(
         Effect.flatMap(
           Option.match({
             onNone: () => Effect.fail(new CloudLinkAuthorizationMissingError({})),
@@ -883,7 +918,7 @@ const make = Effect.gen(function* () {
       const relayUrl = yield* requireRelayUrl;
       const challenge = yield* relayClientRequest({
         url: `${relayUrl}/v1/client/environment-link-challenges`,
-        token: token.accessToken,
+        token: bearer,
         payload: {
           notificationsEnabled: true,
           liveActivitiesEnabled: true,
@@ -903,7 +938,7 @@ const make = Effect.gen(function* () {
       });
       const link = yield* relayClientRequest({
         url: `${relayUrl}/v1/client/environment-links`,
-        token: token.accessToken,
+        token: bearer,
         payload: {
           proof,
           notificationsEnabled: true,
@@ -1260,8 +1295,8 @@ const make = Effect.gen(function* () {
     ) {
       return false;
     }
-    const token = yield* cliTokenManager.getExisting;
-    if (Option.isNone(token)) {
+    const bearer = yield* relayLinkBearer;
+    if (Option.isNone(bearer)) {
       return false;
     }
     const environmentId = yield* environment.getEnvironmentId;
@@ -1269,7 +1304,7 @@ const make = Effect.gen(function* () {
     const response = yield* HttpClientRequest.delete(
       `${relayUrl.value}/v1/client/environment-links/${encodeURIComponent(environmentId)}/tunnel`,
     ).pipe(
-      HttpClientRequest.bearerToken(token.value.accessToken),
+      HttpClientRequest.bearerToken(bearer.value),
       httpClient.execute,
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
       Effect.flatMap(filterRelayResponse),
@@ -1717,6 +1752,7 @@ const make = Effect.gen(function* () {
       recoverManagedTunnel: notStarted,
       startManagedTunnelIfOriginConfirmed: notStarted,
       releaseManagedTunnelOnShutdown,
+      adoptConnectApiKey: notStarted,
     });
   }
 
@@ -1734,6 +1770,7 @@ const make = Effect.gen(function* () {
     recoverManagedTunnel,
     startManagedTunnelIfOriginConfirmed,
     releaseManagedTunnelOnShutdown,
+    adoptConnectApiKey,
   });
 });
 

@@ -150,6 +150,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
     readonly getExisting?: CliTokenManager.CloudCliTokenManager["Service"]["getExisting"];
     readonly latestReachability?: ConnectReachability.ConnectReachability["Service"]["latest"];
     readonly connector?: ManagedEndpointRuntime.ConnectorFacts;
+    readonly env?: Readonly<Record<string, string>>;
   }
 
   const writeLauncherState = (update: ServiceUpdateRecord) =>
@@ -263,7 +264,9 @@ describe("releaseManagedTunnelOnShutdown", () => {
             Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           ),
           ConfigProvider.layer(
-            ConfigProvider.fromEnv({ env: { T3CODE_RELAY_URL: "https://relay.example.test" } }),
+            ConfigProvider.fromEnv({
+              env: { T3CODE_RELAY_URL: "https://relay.example.test", ...harness.env },
+            }),
           ),
         ]),
         Effect.scoped,
@@ -377,6 +380,102 @@ describe("releaseManagedTunnelOnShutdown", () => {
       expect(values.has(CLOUD_ENDPOINT_RUNTIME_CONFIG)).toBe(false);
       expect(values.has(CLOUD_ENDPOINT_CONFIRMED_ORIGIN)).toBe(false);
     }).pipe(provideReleaseHarness({ store, applyConfigCalls, requests }));
+  });
+
+  describe("T3CODE_CONNECT_API_KEY", () => {
+    const apiKeyEnv = { T3CODE_CONNECT_API_KEY: " t3ck_key1_secret " };
+    const noCliSignIn = Effect.die("a configured API key must not read the CLI sign-in");
+
+    it.effect("records a managed link to make on start, only when a key is set", () => {
+      const withKey = makeMemorySecretStore();
+      const withoutKey = makeMemorySecretStore();
+      const publishOnly = makeMemorySecretStore([[CLOUD_CLI_DESIRED_LINK_SECRET, "publish_only"]]);
+      const adopt = (
+        store: ServerSecretStore.ServerSecretStore["Service"],
+        env: Readonly<Record<string, string>>,
+      ) =>
+        Effect.gen(function* () {
+          const link = yield* CloudLink.CloudLink;
+          return yield* link.adoptConnectApiKey();
+        }).pipe(provideReleaseHarness({ store, applyConfigCalls: [], requests: [], env }));
+
+      return Effect.gen(function* () {
+        expect(yield* adopt(withKey.store, apiKeyEnv)).toBe(true);
+        expect(new TextDecoder().decode(withKey.values.get(CLOUD_CLI_DESIRED_LINK_SECRET))).toBe(
+          "managed",
+        );
+
+        expect(yield* adopt(withoutKey.store, {})).toBe(false);
+        expect(withoutKey.values.has(CLOUD_CLI_DESIRED_LINK_SECRET)).toBe(false);
+
+        expect(yield* adopt(publishOnly.store, apiKeyEnv)).toBe(true);
+        expect(
+          new TextDecoder().decode(publishOnly.values.get(CLOUD_CLI_DESIRED_LINK_SECRET)),
+        ).toBe("publish_only");
+      });
+    });
+
+    it.effect("ignores a value that is not a Connect API key", () => {
+      const { store, values } = makeMemorySecretStore();
+      return Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        expect(yield* link.adoptConnectApiKey()).toBe(false);
+        expect(values.has(CLOUD_CLI_DESIRED_LINK_SECRET)).toBe(false);
+      }).pipe(
+        provideReleaseHarness({
+          store,
+          applyConfigCalls: [],
+          requests: [],
+          env: { T3CODE_CONNECT_API_KEY: "sk-not-a-connect-key" },
+        }),
+      );
+    });
+
+    it.effect("links with the key instead of the CLI sign-in", () => {
+      const { store } = makeMemorySecretStore([[CLOUD_CLI_DESIRED_LINK_SECRET, "managed"]]);
+      const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+
+      return Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        const result = yield* Effect.exit(
+          link.reconcileDesiredLinkIfStillDesired("http://127.0.0.1:3773"),
+        );
+        expect(result._tag).toBe("Failure");
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.url).toBe(
+          "https://relay.example.test/v1/client/environment-link-challenges",
+        );
+        expect(requests[0]?.headers.authorization).toBe("Bearer t3ck_key1_secret");
+      }).pipe(
+        provideReleaseHarness({
+          store,
+          applyConfigCalls: [],
+          requests,
+          env: apiKeyEnv,
+          getExisting: noCliSignIn,
+          respond: () => Response.json({ code: "auth_invalid" }, { status: 401 }),
+        }),
+      );
+    });
+
+    it.effect("releases the tunnel on shutdown with the key", () => {
+      const { store } = makeMemorySecretStore(managedLinkSecrets);
+      const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+
+      return Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        expect(yield* link.releaseManagedTunnelOnShutdown()).toBe(true);
+        expect(requests[0]?.headers.authorization).toBe("Bearer t3ck_key1_secret");
+      }).pipe(
+        provideReleaseHarness({
+          store,
+          applyConfigCalls: [],
+          requests,
+          env: apiKeyEnv,
+          getExisting: noCliSignIn,
+        }),
+      );
+    });
   });
 
   it.effect("releases a tunnel only through the configured relay", () => {

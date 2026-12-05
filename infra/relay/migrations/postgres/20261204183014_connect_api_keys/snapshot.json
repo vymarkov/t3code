@@ -1,0 +1,252 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "fd7b652d-cdb0-4493-a041-4ef546783199",
+  "prevIds": ["fd15874c-bb6e-4797-a26b-1ff1b8ee3f2e"],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": ["table", "public", "relay_connect_api_keys"],
+      "writes": [
+        "s|tbl|public.relay_connect_api_keys",
+        "n|tbl|public.relay_connect_api_keys",
+        "e|tbl|public.relay_connect_api_keys",
+        "n|rel|public.relay_connect_api_keys",
+        "n|type|public.relay_connect_api_keys",
+        "n|rel|public.relay_connect_api_keys_pkey"
+      ],
+      "reads": ["n|sch|public"]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_connect_api_keys",
+        "idx_relay_connect_api_keys_hash"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_connect_api_keys_hash",
+        "n|idx|public.idx_relay_connect_api_keys_hash",
+        "e|idx|public.idx_relay_connect_api_keys_hash",
+        "n|rel|public.idx_relay_connect_api_keys_hash"
+      ],
+      "reads": [
+        "n|tbl|public.relay_connect_api_keys",
+        "n|sch|public",
+        "n|col|public.relay_connect_api_keys.key_hash"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_connect_api_keys",
+        "idx_relay_connect_api_keys_user"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_connect_api_keys_user",
+        "n|idx|public.idx_relay_connect_api_keys_user",
+        "e|idx|public.idx_relay_connect_api_keys_user",
+        "n|rel|public.idx_relay_connect_api_keys_user"
+      ],
+      "reads": [
+        "n|tbl|public.relay_connect_api_keys",
+        "n|sch|public",
+        "n|col|public.relay_connect_api_keys.user_id",
+        "n|col|public.relay_connect_api_keys.revoked_at"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "relay_connect_api_keys",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_connect_api_keys",
+        "name": "key_id",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_connect_api_keys",
+        "name": "user_id",
+        "type": "varchar(255)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_connect_api_keys",
+        "name": "label",
+        "type": "varchar(191)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_connect_api_keys",
+        "name": "key_hash",
+        "type": "varchar(191)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_connect_api_keys",
+        "name": "created_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_connect_api_keys",
+        "name": "last_used_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_connect_api_keys",
+        "name": "revoked_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_connect_api_keys",
+        "name": "idx_relay_connect_api_keys_hash",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "key_hash",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_connect_api_keys",
+        "name": "idx_relay_connect_api_keys_user",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "revoked_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_connect_api_keys",
+        "name": "relay_connect_api_keys_pkey",
+        "columns": ["key_id"],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

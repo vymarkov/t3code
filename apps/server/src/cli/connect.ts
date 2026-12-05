@@ -6,7 +6,12 @@ import {
   type RelayClientInstallProgressEvent,
   type RelayClientInstallProgressStage,
 } from "@t3tools/contracts";
-import { RelayOkResponse } from "@t3tools/contracts/relay";
+import {
+  type RelayConnectApiKeyRecord,
+  RelayCreateConnectApiKeyResponse,
+  RelayListConnectApiKeysResponse,
+  RelayOkResponse,
+} from "@t3tools/contracts/relay";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import * as Cause from "effect/Cause";
@@ -22,7 +27,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
-import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
+import type * as Schema from "effect/Schema";
+import { Argument, Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -43,7 +49,7 @@ import {
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
-import { relayUrlConfig } from "../cloud/publicConfig.ts";
+import { connectApiKeyConfig, relayUrlConfig } from "../cloud/publicConfig.ts";
 import * as RelayTracing from "../cloud/relayTracing.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -703,10 +709,14 @@ const connectStatusCommand = Command.make("status", {
           ],
           { concurrency: "unbounded" },
         );
+        // The server links itself on start when an API key is set, with no CLI sign-in.
+        const hasApiKey = Option.isSome(
+          yield* connectApiKeyConfig.pipe(Effect.orElseSucceed(() => Option.none())),
+        );
         // A link made in the desktop, web, or mobile app saves the tunnel config but no CLI marker.
-        const desired = cliDesired || Option.isSome(managedTunnel);
+        const desired = cliDesired || hasApiKey || Option.isSome(managedTunnel);
         // Such a link authorizes the environment with its relay credential, not a CLI sign-in.
-        const authenticated = cliAuthenticated || Option.isSome(relayCredential);
+        const authenticated = cliAuthenticated || hasApiKey || Option.isSome(relayCredential);
         // A publish-only link has no tunnel for other devices to reach.
         const reachability =
           desired && linkMode === "managed" ? yield* checkLiveReachability() : null;
@@ -818,6 +828,174 @@ const connectLogoutCommand = Command.make("logout", {
   ),
 );
 
+const connectKeyRequest = Effect.fn("cloud.cli.connect_key_request")(function* <A>(
+  options: { readonly headless: boolean },
+  makeRequest: (relayUrl: string) => HttpClientRequest.HttpClientRequest,
+  schema: Schema.Decoder<A>,
+) {
+  yield* requireConnectAllowed;
+  yield* authorizeCli(options);
+  const tokens = yield* CliTokenManager.CloudCliTokenManager;
+  const token = yield* tokens.getExisting;
+  if (Option.isNone(token)) {
+    return yield* new CliTokenManager.CloudCliAuthorizationError({
+      cause: "T3 Connect sign-in did not store a credential.",
+    });
+  }
+  const relayUrl = yield* relayUrlConfig;
+  const httpClient = yield* HttpClient.HttpClient;
+  return yield* makeRequest(relayUrl).pipe(
+    HttpClientRequest.bearerToken(token.value.accessToken),
+    httpClient.execute,
+    Effect.flatMap(filterRelayResponse),
+    Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
+    withRelayClientTracing,
+  );
+});
+
+export function formatConnectApiKeyCreated(
+  created: RelayCreateConnectApiKeyResponse,
+  options: { readonly json: boolean; readonly revokeCommand: string },
+): string {
+  if (options.json) {
+    return JSON.stringify(created, null, 2);
+  }
+  return [
+    `✓ Created API key "${created.key.label}" (${created.key.keyId})`,
+    "",
+    `  ${created.apiKey}`,
+    "",
+    "This is the only time the key is shown. Set it as T3CODE_CONNECT_API_KEY on the machine",
+    "that should link itself; T3 links it to your account when it starts.",
+    "The key can only link machines. Revoke it with",
+    `  ${options.revokeCommand}`,
+  ].join("\n");
+}
+
+export function formatConnectApiKeyList(
+  keys: ReadonlyArray<RelayConnectApiKeyRecord>,
+  options: { readonly json: boolean },
+): string {
+  if (options.json) {
+    return JSON.stringify(keys, null, 2);
+  }
+  if (keys.length === 0) {
+    return "No active T3 Connect API keys.";
+  }
+  return keys
+    .map(
+      (key) =>
+        `  ${key.keyId}  ${key.label}  created ${key.createdAt}  ${
+          key.lastUsedAt === null ? "never used" : `last used ${key.lastUsedAt}`
+        }`,
+    )
+    .join("\n");
+}
+
+const connectKeyCreateCommand = Command.make("create", {
+  ...projectLocationFlags,
+  headless: headlessFlag,
+  json: jsonFlag,
+  label: Flag.String("label").pipe(
+    Flag.withDescription("A name that tells you where the key is used, such as `devcontainer`."),
+    Flag.withDefault("T3 Connect worker"),
+  ),
+}).pipe(
+  Command.withDescription(
+    "Create an API key that lets a machine link itself to your T3 Connect account. Set it as T3CODE_CONNECT_API_KEY where that machine starts T3.",
+  ),
+  Command.withHandler((flags) =>
+    runCloudCommand(
+      flags,
+      Effect.gen(function* () {
+        const created = yield* connectKeyRequest(
+          flags,
+          (relayUrl) =>
+            HttpClientRequest.post(`${relayUrl}/v1/client/connect-api-keys`).pipe(
+              HttpClientRequest.bodyJsonUnsafe({ label: flags.label }),
+            ),
+          RelayCreateConnectApiKeyResponse,
+        );
+        yield* Console.log(
+          formatConnectApiKeyCreated(created, {
+            json: flags.json,
+            revokeCommand: yield* resolveHostCliHint(
+              `connect key revoke ${created.key.keyId}`,
+              flags.baseDir,
+            ),
+          }),
+        );
+      }),
+      { quietLogs: flags.json },
+    ),
+  ),
+);
+
+const connectKeyListCommand = Command.make("list", {
+  ...projectLocationFlags,
+  headless: headlessFlag,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("List the active T3 Connect API keys of your account."),
+  Command.withHandler((flags) =>
+    runCloudCommand(
+      flags,
+      Effect.gen(function* () {
+        const listed = yield* connectKeyRequest(
+          flags,
+          (relayUrl) => HttpClientRequest.get(`${relayUrl}/v1/client/connect-api-keys`),
+          RelayListConnectApiKeysResponse,
+        );
+        yield* Console.log(formatConnectApiKeyList(listed.keys, { json: flags.json }));
+      }),
+      { quietLogs: flags.json },
+    ),
+  ),
+);
+
+const connectKeyRevokeCommand = Command.make("revoke", {
+  ...projectLocationFlags,
+  headless: headlessFlag,
+  keyId: Argument.String("key-id").pipe(
+    Argument.withDescription("The key ID shown by `t3 connect key list`."),
+  ),
+}).pipe(
+  Command.withDescription(
+    "Revoke a T3 Connect API key. Machines it already linked stay linked until you unlink them.",
+  ),
+  Command.withHandler((flags) =>
+    runCloudCommand(
+      flags,
+      Effect.gen(function* () {
+        const revoked = yield* connectKeyRequest(
+          flags,
+          (relayUrl) =>
+            HttpClientRequest.delete(
+              `${relayUrl}/v1/client/connect-api-keys/${encodeURIComponent(flags.keyId)}`,
+            ),
+          RelayOkResponse,
+        );
+        yield* Console.log(
+          revoked.ok
+            ? `✓ Revoked ${flags.keyId}. Machines it linked stay linked; unlink them in Settings → Sharing & access.`
+            : `No active API key ${flags.keyId} in this account.`,
+        );
+      }),
+    ),
+  ),
+);
+
+const connectKeyCommand = Command.make("key").pipe(
+  Command.withDescription(
+    "Manage API keys that let containers, CI runners, and other machines link themselves without signing in.",
+  ),
+  Command.withSubcommands([
+    connectKeyCreateCommand,
+    connectKeyListCommand,
+    connectKeyRevokeCommand,
+  ]),
+);
+
 // `t3 connect` itself is `t3 up --connect`, in up.ts.
 export const connectSubcommands = [
   connectLoginCommand,
@@ -826,4 +1004,5 @@ export const connectSubcommands = [
   connectStatusCommand,
   connectUnlinkCommand,
   connectLogoutCommand,
+  connectKeyCommand,
 ] as const;

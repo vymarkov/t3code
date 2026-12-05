@@ -148,6 +148,23 @@ export const relayEnvironmentCredentials = pgTable(
   ],
 );
 
+export const relayConnectApiKeys = pgTable(
+  "relay_connect_api_keys",
+  {
+    keyId: varchar("key_id", { length: 64 }).primaryKey(),
+    userId: varchar("user_id", { length: 255 }).notNull(),
+    label: varchar("label", { length: 191 }).notNull(),
+    keyHash: varchar("key_hash", { length: 191 }).notNull(),
+    createdAt: varchar("created_at", { length: 64 }).notNull(),
+    lastUsedAt: varchar("last_used_at", { length: 64 }),
+    revokedAt: varchar("revoked_at", { length: 64 }),
+  },
+  (table) => [
+    uniqueIndex("idx_relay_connect_api_keys_hash").on(table.keyHash),
+    index("idx_relay_connect_api_keys_user").on(table.userId, table.revokedAt),
+  ],
+);
+
 export const relayAgentActivityRows = pgTable(
   "relay_agent_activity_rows",
   {

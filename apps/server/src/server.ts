@@ -1294,6 +1294,15 @@ const layerMakeServer = Layer.unwrap(
                 ),
               ),
             }).pipe(Effect.forkScoped);
+            if (hasCloudPublicConfig) {
+              yield* cloudLink
+                .adoptConnectApiKey()
+                .pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Failed to apply T3CODE_CONNECT_API_KEY", { cause }),
+                  ),
+                );
+            }
             const wantsCliLink = hasCloudPublicConfig
               ? yield* CloudCliState.readCliDesiredCloudLink.pipe(
                   Effect.catch((cause) =>

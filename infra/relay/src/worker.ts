@@ -43,6 +43,7 @@ import * as Devices from "./agentActivity/Devices.ts";
 import * as DpopProofs from "./auth/DpopProofs.ts";
 import * as RelayTokens from "./auth/RelayTokens.ts";
 import * as EnvironmentCredentials from "./environments/EnvironmentCredentials.ts";
+import * as ConnectApiKeys from "./auth/ConnectApiKeys.ts";
 import * as EnvironmentLinks from "./environments/EnvironmentLinks.ts";
 import * as ManagedEndpointAllocations from "./environments/ManagedEndpointAllocations.ts";
 import * as LiveActivities from "./agentActivity/LiveActivities.ts";
@@ -108,6 +109,7 @@ const layerRelayApi = Layer.mergeAll(
   RelayHttpApi.layerMetadataApi,
   RelayHttpApi.layerMobileApi,
   RelayHttpApi.layerClientApi,
+  RelayHttpApi.layerConnectApiKeysApi,
   RelayHttpApi.layerTokenApi,
   RelayHttpApi.layerDpopClientApi,
   RelayHttpApi.layerServerApi,
@@ -371,7 +373,7 @@ export const layer = Api.make(
         ApnsDeliveryQueue.layerCloudflareQueues(apnsDeliveryQueueSender, alchemyRuntimeContext),
       ),
       Layer.provideMerge(Layer.mergeAll(AgentActivityRows.layer, Devices.layer, layerHookInbox)),
-      Layer.provideMerge(EnvironmentCredentials.layer),
+      Layer.provideMerge(Layer.mergeAll(EnvironmentCredentials.layer, ConnectApiKeys.layer)),
       Layer.provideMerge(
         Layer.mergeAll(
           CloudflareApiPause.layer,

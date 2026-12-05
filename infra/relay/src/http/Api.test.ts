@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/relay";
 import * as EnvironmentLinker from "../environments/EnvironmentLinker.ts";
 import * as RelayTokens from "../auth/RelayTokens.ts";
+import * as ConnectApiKeys from "../auth/ConnectApiKeys.ts";
 import * as Devices from "../agentActivity/Devices.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
@@ -438,6 +439,171 @@ describe("relay client authentication", () => {
         }),
       ),
     ),
+  );
+});
+
+describe("relay Connect API key authentication", () => {
+  const apiKey = "t3ck_key1_secret";
+
+  const makeApp = (authenticated: Array<string>) => {
+    const connectApiKeys = Layer.mock(ConnectApiKeys.ConnectApiKeys, {
+      authenticate: (token) => {
+        authenticated.push(token);
+        return Effect.succeed(
+          token === apiKey
+            ? Option.some({ keyId: "key1", userId: "user_key_owner" })
+            : Option.none(),
+        );
+      },
+      list: () => Effect.succeed([]),
+    });
+    const handlers = Layer.mergeAll(
+      RelayHttpApi.layerClientApi,
+      RelayHttpApi.layerConnectApiKeysApi,
+    ).pipe(
+      HttpRouter.provideRequest(
+        Layer.mergeAll(
+          Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
+          Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+          Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+          Layer.mock(RelayDb.RelayTransactions, {}),
+          Layer.mock(HookInbox.HookInbox, {}),
+        ),
+      ),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+          NodeCryptoLayer.layer,
+          Layer.mock(RelayTokens.RelayTokens, {
+            resolveDpopAccessTokenScopes: () => null,
+            issueLinkChallenge: (input) => Effect.succeed(`challenge-for-${input.userId}`),
+          }),
+          Layer.mock(EnvironmentLinker.EnvironmentLinker, {}),
+          Layer.mock(EnvironmentLinks.EnvironmentLinks, {
+            listForUser: () => Effect.succeed([]),
+          }),
+          Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+          Layer.mock(Devices.Devices, {}),
+          Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
+          Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
+          connectApiKeys,
+        ),
+      ),
+      Layer.provideMerge(
+        RelayHttpApi.layerClientAuth.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+              connectApiKeys,
+            ),
+          ),
+        ),
+      ),
+    );
+    return Effect.acquireRelease(
+      Effect.sync(() =>
+        HttpRouter.toWebHandler(
+          HttpApiBuilder.layer(
+            HttpApi.make("RelayApi").add(RelayApi.groups.client, RelayApi.groups.connectApiKeys),
+          ).pipe(Layer.provide(handlers), Layer.provide(HttpServer.layerServices)),
+          { disableLogger: true },
+        ),
+      ),
+      (app) => Effect.promise(() => app.dispose()),
+    );
+  };
+
+  const request = (
+    app: { readonly handler: (request: Request) => Promise<Response> },
+    method: string,
+    path: string,
+    token: string,
+    body?: unknown,
+  ) =>
+    Effect.promise(() =>
+      app.handler(
+        new Request(`https://relay.example.test${path}`, {
+          method,
+          headers: {
+            authorization: `Bearer ${token}`,
+            ...(body === undefined ? {} : { "content-type": "application/json" }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+      ),
+    );
+
+  it("accepts a key only on the routes that link an environment", () => {
+    expect(
+      RelayHttpApi.acceptsConnectApiKey("POST", "/v1/client/environment-link-challenges"),
+    ).toBe(true);
+    expect(RelayHttpApi.acceptsConnectApiKey("post", "/v1/client/environment-links?x=1")).toBe(
+      true,
+    );
+    expect(
+      RelayHttpApi.acceptsConnectApiKey("DELETE", "/v1/client/environment-links/env-1/tunnel"),
+    ).toBe(true);
+    expect(RelayHttpApi.acceptsConnectApiKey("DELETE", "/v1/client/environment-links/env-1")).toBe(
+      false,
+    );
+    expect(RelayHttpApi.acceptsConnectApiKey("GET", "/v1/environments")).toBe(false);
+    expect(RelayHttpApi.acceptsConnectApiKey("POST", "/v1/client/connect-api-keys")).toBe(false);
+    expect(RelayHttpApi.acceptsConnectApiKey("GET", "/v1/client/environment-links")).toBe(false);
+  });
+
+  it.effect("links as the key's owner without asking Clerk", () =>
+    Effect.gen(function* () {
+      const authenticated: Array<string> = [];
+      const app = yield* makeApp(authenticated);
+      const response = yield* request(
+        app,
+        "POST",
+        "/v1/client/environment-link-challenges",
+        apiKey,
+        { notificationsEnabled: true, liveActivitiesEnabled: true, managedTunnelsEnabled: true },
+      );
+      expect(response.status).toBe(200);
+      const body = yield* Effect.promise(() => response.json());
+      expect(body).toMatchObject({ challenge: "challenge-for-user_key_owner" });
+      expect(authenticated).toEqual([apiKey]);
+      expect(verifyToken).not.toHaveBeenCalled();
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("refuses a key everywhere else, before looking it up", () =>
+    Effect.gen(function* () {
+      const authenticated: Array<string> = [];
+      const app = yield* makeApp(authenticated);
+      for (const [method, path, body] of [
+        ["GET", "/v1/environments", undefined],
+        ["GET", "/v1/client/connect-api-keys", undefined],
+        ["POST", "/v1/client/connect-api-keys", { label: "another" }],
+        ["DELETE", "/v1/client/environment-links/env-1", undefined],
+      ] as const) {
+        const response = yield* request(app, method, path, apiKey, body);
+        expect(response.status, `${method} ${path}`).toBe(401);
+        const error = yield* Effect.promise(() => response.json());
+        expect(error).toMatchObject({ _tag: "RelayAuthInvalidError", reason: "not_authorized" });
+      }
+      expect(authenticated).toEqual([]);
+      expect(verifyToken).not.toHaveBeenCalled();
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("rejects an unknown or revoked key", () =>
+    Effect.gen(function* () {
+      const app = yield* makeApp([]);
+      const response = yield* request(
+        app,
+        "POST",
+        "/v1/client/environment-link-challenges",
+        "t3ck_revoked_secret",
+        { notificationsEnabled: true, liveActivitiesEnabled: true, managedTunnelsEnabled: true },
+      );
+      expect(response.status).toBe(401);
+      const error = yield* Effect.promise(() => response.json());
+      expect(error).toMatchObject({ _tag: "RelayAuthInvalidError", reason: "invalid_bearer" });
+    }).pipe(Effect.scoped),
   );
 });
 

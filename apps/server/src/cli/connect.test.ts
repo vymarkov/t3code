@@ -27,7 +27,11 @@ import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
 } from "../serverRuntimeState.ts";
-import { acquireRelayClientForLink } from "./connect.ts";
+import {
+  acquireRelayClientForLink,
+  formatConnectApiKeyCreated,
+  formatConnectApiKeyList,
+} from "./connect.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 
 const managedExecutable = {
@@ -340,3 +344,50 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
     );
   },
 );
+
+it("prints a new Connect API key once, with how to use and revoke it", () => {
+  const created = {
+    key: {
+      keyId: "key1",
+      label: "devcontainer",
+      createdAt: "2026-12-04T00:00:00Z",
+      lastUsedAt: null,
+    },
+    apiKey: "t3ck_key1_secret",
+  };
+  const text = formatConnectApiKeyCreated(created, {
+    json: false,
+    revokeCommand: "t3 connect key revoke key1",
+  });
+  assert.include(text, "  t3ck_key1_secret");
+  assert.include(text, "T3CODE_CONNECT_API_KEY");
+  assert.include(text, "t3 connect key revoke key1");
+  assert.deepStrictEqual(
+    JSON.parse(formatConnectApiKeyCreated(created, { json: true, revokeCommand: "" })),
+    created,
+  );
+});
+
+it("lists Connect API keys without their secrets", () => {
+  assert.strictEqual(
+    formatConnectApiKeyList([], { json: false }),
+    "No active T3 Connect API keys.",
+  );
+  const text = formatConnectApiKeyList(
+    [
+      { keyId: "key1", label: "ci", createdAt: "2026-12-01T00:00:00Z", lastUsedAt: null },
+      {
+        keyId: "key2",
+        label: "devcontainer",
+        createdAt: "2026-12-02T00:00:00Z",
+        lastUsedAt: "2026-12-03T00:00:00Z",
+      },
+    ],
+    { json: false },
+  );
+  assert.include(text, "key1  ci  created 2026-12-01T00:00:00Z  never used");
+  assert.include(
+    text,
+    "key2  devcontainer  created 2026-12-02T00:00:00Z  last used 2026-12-03T00:00:00Z",
+  );
+});
